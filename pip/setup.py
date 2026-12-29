@@ -13,6 +13,7 @@ setuptools.setup(
      url="https://github.com/upenn/PennGrader",
      packages=['penngrader'],
      install_requires=['dill','pyyaml'],
+     extras_require={'staff': ['pandas','numpy']},
      classifiers=[
          "Programming Language :: Python :: 3",
          "License :: OSI Approved :: MIT License",

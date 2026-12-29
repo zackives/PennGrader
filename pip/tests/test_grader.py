@@ -1,4 +1,6 @@
 import json
+import sys
+import urllib.request
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -32,7 +34,7 @@ def test_grade_uses_api_keys(monkeypatch, tmp_path, capsys):
 
     captured_requests = []
 
-    def fake_urlopen(request_obj):
+    def fake_urlopen(request_obj, timeout):
         body = request_obj.data.decode("utf-8") if request_obj.data else ""
         captured_requests.append(
             {
@@ -46,7 +48,7 @@ def test_grade_uses_api_keys(monkeypatch, tmp_path, capsys):
                 {"statusCode": 200, "body": '{"token1": "tokA", "token2": "tokB"}'}).encode())
         return MockResponse(b'{"statusCode": 200, "body": "ok"}')
 
-    monkeypatch.setattr(grader.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
 
     pg = grader.PennGrader(
         config_filename=str(config_file),
@@ -85,12 +87,13 @@ def client(monkeypatch, tmp_path):
         "grader_api_url": "https://example.com/grader", "grader_api_key": "k",
         "token_generator_url": "https://example.com/token_generator"}))
     pg = grader.PennGrader(str(config_file), 1, "12345678", "pw", "course")
-    pg.replies, pg.sent, pg.now = [], [], 0.0
+    pg.replies, pg.sent, pg.timeouts, pg.now = [], [], [], 0.0
 
-    def fake_urlopen(request):
+    def fake_urlopen(request, timeout):
         if "token_generator" in request.full_url:
             return MockResponse(b'{"statusCode": 200, "body": "{}"}')
         pg.sent.append(json.loads(request.data))
+        pg.timeouts.append(timeout)
         reply = pg.replies.pop(0) if len(pg.replies) > 1 else pg.replies[0]
         if isinstance(reply, Exception):
             raise reply
@@ -98,7 +101,7 @@ def client(monkeypatch, tmp_path):
 
     def sleep(seconds):
         pg.now += seconds
-    monkeypatch.setattr(grader.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr(grader._time, "sleep", sleep)
     monkeypatch.setattr(grader._time, "monotonic", lambda: pg.now)
     return pg
@@ -173,3 +176,70 @@ def test_max_wait_is_checked_before_submitting(client, max_wait):
 def test_star_import_adds_no_new_names():
     names = {name for name in vars(grader) if not name.startswith("_")}
     assert "time" not in names and "PennGrader" in names
+
+
+def test_result_holds_the_score(client):
+    for text, score in (("Correct! You earned 5/5 points. You are a star!", (5, 5)),
+                        ("You earned 2.5/4 points.\n\nYou earned 9/9 points", (2.5, 4)), ("Saved.", (None, None))):
+        client.replies = [{"statusCode": 200, "body": text}]
+        result = client.grade("q1", 1)
+        assert (result.status, result.score, result.max_score, result.message) == ("graded", *score, text)
+    client.replies = [ACCEPTED, {"statusCode": 400, "body": "Broken"}]
+    assert client.grade("q1", 1, max_wait=60).status == "error"
+    client.replies = [RUNNING]
+    assert client.check("q1").status == "pending"
+
+
+def test_connection_problems_are_explained(client):
+    for problem, text in ((http_error(403), "configuration file"), (http_error(504), "may still have been graded"),
+                          (URLError("no route"), "internet connection"), (TimeoutError(), "did not reply in time"),
+                          (URLError(TimeoutError()), "did not reply in time"), ("odd", "did not return a result")):
+        client.replies = [problem]
+        with pytest.raises(SystemExit, match=text):
+            client.grade("q1", 1)
+    assert set(client.timeouts) == {330}
+
+
+def test_token_problems_are_explained(client, monkeypatch):
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: MockResponse(
+        b'{"statusCode": 429, "body": "Rate limit exceeded."}'))
+    with pytest.raises(SystemExit, match="not submitted.*Rate limit"):
+        client.grade("q1", 1)
+
+
+def test_large_answer_is_not_sent(client):
+    with pytest.raises(SystemExit, match="6.7 MB when packaged, and the limit is 6 MB"):
+        client.grade("q1", bytes(5 * 2**20))
+    assert not client.sent
+    client.replies = [SCORE]
+    client.grade("q1", bytes(4 * 2**20))
+    assert len(json.dumps(client.sent[0])) < 6 * 2**20
+
+
+@pytest.mark.parametrize("version, route, warns", [
+    ((3, 12), "ColabSandbox313", True), ((3, 13), "ColabSandbox313", False), ((3, 12), "Other", False)])
+def test_python_mismatch_warning(client, monkeypatch, capsys, version, route, warns):
+    monkeypatch.setattr(grader._sys, "version_info", (*version, 0))
+    client.grader_api_url = "https://example.com/default/" + route
+    client._check_python_version()
+    assert ("runs Python 3.12, but the grader for this course runs Python 3.13" in capsys.readouterr().out) == warns
+
+
+def test_staff_lookup_keeps_fractional_scores(monkeypatch, tmp_path, capsys):
+    from penngrader.backend import PennGraderBackend
+    config = {f"{n}_api_{k}": "https://example.com/" + n for n in ("config", "grades") for k in ("url", "key")}
+    config.update(course_id="c", secret_id="s", token_generator_url="https://example.com/tokens")
+    (tmp_path / "c.yaml").write_text(yaml.safe_dump(config))
+    grades = [{"student_submission_id": "1_q" + str(i), "student_score": score, "timestamp": "2027-01-01 10:00"}
+              for i, score in enumerate(("2.5", "3"))]
+    replies = {"config": "c_HW1", "tokens": "{}", "grades": json.dumps([grades, "2027-01-02 04:59 AM", 5, 8])}
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: MockResponse(json.dumps(
+        {"statusCode": 200, "body": replies[request.full_url.rsplit("/", 1)[1]]}).encode()))
+    backend = PennGraderBackend(str(tmp_path / "c.yaml"), 1)
+    assert backend.get_grades("1").iloc[0]["student_score"] == 5.5
+
+    def fail(request, timeout):
+        raise http_error(403)
+    monkeypatch.setattr(urllib.request, "urlopen", fail)
+    backend.update_metadata("2027-01-01 04:59 AM", 5, 5)
+    assert "Error updating metadata" in capsys.readouterr().out

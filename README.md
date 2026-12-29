@@ -68,7 +68,7 @@ In the following section, we will go into detail about the system implementation
 ![Architecture Design](https://penngrader-wiki.s3.amazonaws.com/design.png)
 
 ### Clients
-There are two pip installable clients, one for students and one for instructors. You can install these two clients by running `pip install penngrader-client` in your favorite terminal.  When creating a new homework download the [Homework_Template.ipynb](./Test%20Client%20Notebook/PennGrader_Homework_Template.ipynb) and the [TeacherBackend.ipynb](./Test%20Client%20Notebook/PennGrader_TeacherBackend.ipynb) notebooks and follow the instructions. More details are presented below.
+There are two pip installable clients, one for students and one for instructors. Students run `pip install penngrader-client`. Instructors run `pip install "penngrader-client[staff]"`, which adds pandas and numpy.  When creating a new homework download the [Homework_Template.ipynb](./Test%20Client%20Notebook/PennGrader_Homework_Template.ipynb) and the [TeacherBackend.ipynb](./Test%20Client%20Notebook/PennGrader_TeacherBackend.ipynb) notebooks and follow the instructions. More details are presented below.
 
 #### Student's Client: PennGrader
 
@@ -100,6 +100,22 @@ grader.grade(test_case_id = TEST_CASE_NAME, answer = answer_df)
 ```
 
  That way, when the student runs this cell, the grader will automatically find the test function named TEST_CASE_NAME, serialize the `answer_df` python variable and ship it to AWS. The cool thing about the PennGrader is that you can pass pretty much anything as the answer.
+
+#### Using the score in a notebook
+
+From version 0.5.14, `grade` also returns the result:
+
+```
+result = grader.grade(test_case_id = TEST_CASE_NAME, answer = ANSWER)
+result.status     # 'graded', 'pending' (still being graded) or 'error'
+result.score      # None if there is no score yet
+result.max_score
+result.message    # The text that was printed
+```
+
+If the answer can't be submitted, or the connection fails, the cell stops with a message instead.
+
+An answer can be up to 6 MB when packaged. A function is sent together with the global variables that it uses, so pass large data to it as a parameter.
 
 #### Questions that take minutes to grade
 

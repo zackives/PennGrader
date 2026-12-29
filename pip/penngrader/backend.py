@@ -5,8 +5,11 @@ import types
 import ast
 import types
 import urllib.request
-import pandas as pd
-import numpy as np
+try:
+    import pandas as pd
+    import numpy as np
+except ImportError as error:
+    raise ImportError('The staff tools need pandas and numpy. Run: pip install "penngrader-client[staff]"') from error
 from datetime import datetime
 import inspect
 from difflib import SequenceMatcher
@@ -14,6 +17,8 @@ from difflib import SequenceMatcher
 from urllib.error import HTTPError
 import yaml
 from yaml import Loader, Dumper
+# Names that start with _ and come from penngrader are left out of the libraries that tests import
+from penngrader._http import post as _post, RequestError as _RequestError
 
 # Request types
 HOMEWORK_ID_REQUEST     = 'GET_HOMEWORK_ID'
@@ -89,24 +94,14 @@ class PennGraderBackend:
             'test_case': test_case_id,
             'course_name': self.course_name
         }
-        params = json.dumps(token_request).encode('utf-8')
-        headers = {'content-type': 'application/json'}
-        if self.token_generator_api_key:
-            headers['x-api-key'] = self.token_generator_api_key
-            
         try:
-            response = urllib.request.urlopen(
-                urllib.request.Request(self.token_generator_url, data=params, headers=headers)
-            )
-            tokens = json.loads(response.read().decode('utf-8'))
-            
-            if tokens.get('statusCode') != 200:
-                raise SystemExit('Token generation error: {}'.format(tokens.get('body')))
-            
-            return json.loads(tokens['body'])
-        except HTTPError as error:
-            raise SystemExit('Token generation error: {}'.format(error.read().decode('utf-8')))
-            
+            reply = _post(token_request, self.token_generator_url, self.token_generator_api_key)
+        except _RequestError as error:
+            raise SystemExit('Token generation error: {}'.format(error))
+        if reply['statusCode'] != 200:
+            raise SystemExit('Token generation error: {}'.format(reply.get('body')))
+        return json.loads(reply['body'])
+
     def update_test_cases(self, global_items):
         request = { 
             'homework_number' : self.homework_number, 
@@ -143,19 +138,12 @@ class PennGraderBackend:
 
         
     def _send_request(self, request, api_url, api_key):
-        params = json.dumps(request).encode('utf-8')
-        headers = {'content-type': 'application/json', 'x-api-key': api_key}
+        """Return the reply as JSON text, also when the request fails."""
         try:
-          request = urllib.request.Request(api_url, data=params, headers=headers)
-        except err:
-          return 'Request builder error: {}'.format(err.read().decode("utf-8")) 
-        try:
-            response = urllib.request.urlopen(request)
-            return '{}'.format(response.read().decode('utf-8'))
-        except HTTPError as error:
-            return 'Http Error: {}'.format(error.read().decode("utf-8")) 
-        
-    
+            return json.dumps(_post(request, api_url, api_key))
+        except _RequestError as error:
+            return json.dumps({'statusCode': None, 'body': 'Request Error: {}'.format(error)})
+
     def _get_imported_libraries(self):
         # Get all externally imported base packages
         packages = set() # (package, shortname)
@@ -222,24 +210,20 @@ class PennGraderBackend:
             'token2': tokens.get('token2')
         }
         response = self._send_request(request, self.grades_api_url, self.grades_api_key)
-        if 'Error' in response:
-            print(response)
+        result = json.loads(response)
+        if result.get('statusCode') != 200:
+            print('Error fetching grades: {}'.format(result.get('body')))
             return None
+
+        (grades, deadline, max_daily_submissions, max_score) = json.loads(result.get('body'))
+
+        if len(grades) == 0:
+            print('No grades found for student ID {} and homework ID: {}'.format(student_id, homework_id))
+            return pd.DataFrame()
+        if with_deadline:
+            return pd.DataFrame(grades), deadline
         else:
-            result = json.loads(response)
-            if result.get('statusCode') != 200:
-                print('Error fetching grades: {}'.format(result.get('body')))
-                return None
-            
-            (grades, deadline, max_daily_submissions, max_score) = json.loads(result.get('body'))
-            
-            if len(grades) == 0:
-                print('No grades found for student ID {} and homework ID: {}'.format(student_id, homework_id))
-                return pd.DataFrame()
-            if with_deadline:
-                return pd.DataFrame(grades), deadline
-            else:
-                return pd.DataFrame(grades)
+            return pd.DataFrame(grades)
 
     def get_grades(self, id) -> pd.DataFrame | str | None:
         result = self.get_raw_grades(self.homework_id, id, with_deadline=True)
@@ -257,7 +241,7 @@ class PennGraderBackend:
 
             # Convert to correct types
             grades_df['timestamp'] = pd.to_datetime(grades_df['timestamp'])
-            grades_df['student_score'] = grades_df['student_score'].astype(int)
+            grades_df['student_score'] = pd.to_numeric(grades_df['student_score'])
 
             # Get total scores per students
             scores_df = grades_df[['student_id', 'student_score']].groupby('student_id').sum().reset_index()
