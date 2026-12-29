@@ -101,6 +101,22 @@ grader.grade(test_case_id = TEST_CASE_NAME, answer = answer_df)
 
  That way, when the student runs this cell, the grader will automatically find the test function named TEST_CASE_NAME, serialize the `answer_df` python variable and ship it to AWS. The cool thing about the PennGrader is that you can pass pretty much anything as the answer.
 
+#### Questions that take minutes to grade
+
+By default, `grade` waits for the score in a single request, which can last up to about 3 minutes. For slower questions, set `max_wait` to the number of seconds to wait, up to 900 (15 minutes). This needs `penngrader-client` 0.5.14 or later.
+
+```
+grader.grade(test_case_id = TEST_CASE_NAME, answer = ANSWER, max_wait = 600)
+```
+
+The answer is graded in the background while the cell checks for the score. Grading an answer can take up to 14 minutes. If the score isn't ready in time, the backend keeps grading and saves it. To see it later, without submitting the answer again:
+
+```
+grader.check(TEST_CASE_NAME)
+```
+
+`check` also accepts `max_wait`. With `max_wait = 0`, `grade` submits the answer and returns right away, so students can go on to the next question. A student can have one answer per question in progress at a time, and results can be checked for a day.
+
 **PennGrader generally assumes *the same versions* of Python and the various libraries on the client and the server. By default, functions generally cannot be passed as parameters.  See below for suggestions.**
 
 #### Teacher's Client: PennGraderBackend
