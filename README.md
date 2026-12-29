@@ -281,11 +281,11 @@ def myfn(x):
 ...
 ```
 
-2. Beware of passing objects that belong to packages not installed on the backend, for instance Apache Spark DataFrames.  Additionally, files and other entities unique to the client machine cannot be pickled / passd.
+2. Objects from packages that the backend doesn't have can't be sent. Files, database connections and other things that exist only on the client can't be sent either. Apache Spark DataFrames arrive as pandas DataFrames, with up to 50,000 rows.
 
-3. Python pickling is notoriously fickle about version mismatches between client and server.  Try to make sure the versions are at least close. You might consider converting more esoteric data into JSON or another similar format, passing as a string, and decoding on the server side.
+3. Answers are sent as JSON where possible, and large tables as Parquet. Functions and classes are sent as source code, together with the functions, imports and values they use, so the Python versions of the client and the backend don't need to match. Anything else is pickled, which does need matching versions. The client warns when that happens and the versions differ.
 
-4. Passing functions must be done as strings, largely to insulate against version mismatches.  You can use the `getsource()` function in the `dill` package to get source code for a client-side function. On the server side you can use `exec` (but be careful to output the results in a new symbol table). Here is an example of how this is done.
+4. Pass functions and classes directly: `grader.grade('bob_test', bob)`. Tests that receive source code as a string and run it with `exec` still work. Here is an example of that older way.
 
 Client side:
 ```

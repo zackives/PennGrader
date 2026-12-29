@@ -11,6 +11,7 @@ import time as _time
 import yaml
 from yaml import Loader, Dumper
 from penngrader import _http
+from penngrader.answers import objects as _objects
 
 # Request types
 STUDENT_GRADE_REQUEST = 'STUDENT_GRADE'
@@ -73,13 +74,12 @@ class PennGrader:
             self.course_name = course_name
             print('PennGrader initialized with Student ID: {}'.format(self.student_id))
             print('\nMake sure this correct or we will not be able to store your grade')
-            self._check_python_version()
 
     def _check_python_version(self):
         expected = _GRADER_PYTHON.get(self.grader_api_url.rstrip('/').rsplit('/', 1)[-1])
         if expected and expected != _sys.version_info[:2]:
             print('\nWarning: this notebook runs Python {}.{}, but the grader for this course runs Python {}.{}. '
-                  'Answers that contain functions or classes may fail.'.format(*_sys.version_info[:2], *expected))
+                  'Part of this answer could not be sent as source code, so it may fail.'.format(*_sys.version_info[:2], *expected))
 
         
     def grade(self, test_case_id, answer, max_wait=None):
@@ -214,5 +214,7 @@ class PennGrader:
         return json.loads(reply['body'])
 
     def _serialize(self, obj):
-        byte_serialized = dill.dumps(obj, recurse = True)
-        return base64.b64encode(byte_serialized).decode("utf-8")
+        serialized = _objects.dumps(obj)
+        if _objects.has_pickle(serialized):
+            self._check_python_version()
+        return serialized

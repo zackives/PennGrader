@@ -1,11 +1,14 @@
 import json
+import os
 import sys
 import urllib.request
 from urllib.error import HTTPError, URLError
 
+import pandas as pd
 import pytest
 import yaml
 import penngrader.grader as grader
+from penngrader.answers import data, objects
 
 
 class MockResponse:
@@ -209,10 +212,10 @@ def test_token_problems_are_explained(client, monkeypatch):
 
 def test_large_answer_is_not_sent(client):
     with pytest.raises(SystemExit, match="6.7 MB when packaged, and the limit is 6 MB"):
-        client.grade("q1", bytes(5 * 2**20))
+        client.grade("q1", os.urandom(5 * 2**20))
     assert not client.sent
     client.replies = [SCORE]
-    client.grade("q1", bytes(4 * 2**20))
+    client.grade("q1", os.urandom(4 * 2**20))
     assert len(json.dumps(client.sent[0])) < 6 * 2**20
 
 
@@ -243,3 +246,40 @@ def test_staff_lookup_keeps_fractional_scores(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(urllib.request, "urlopen", fail)
     backend.update_metadata("2027-01-01 04:59 AM", 5, 5)
     assert "Error updating metadata" in capsys.readouterr().out
+
+
+CELL = '''import math
+K = 3
+def helper(x):
+    return x * K  # a comment
+def area(r):
+    return helper(math.pi) * r
+class Shape:
+    def __init__(self, r): self.r = r
+    def size(self): return area(self.r)
+'''
+
+
+def test_functions_and_objects_travel_as_source(client):
+    import linecache
+    linecache.cache["<ipython-1>"] = (len(CELL), None, CELL.splitlines(True), "<ipython-1>")
+    scope = {"__name__": "__main__"}
+    exec(compile(CELL, "<ipython-1>", "exec", dont_inherit=True), scope)
+    for name, check in (("area", lambda f: f(1)), ("Shape", lambda c: c(1).size())):
+        text = client._serialize(scope[name])
+        assert "return x * K  # a comment" in text and not objects.has_pickle(text)
+        assert check(objects.loads(text)) == pytest.approx(9.42477796)
+    assert objects.loads(client._serialize(scope["Shape"](2))).size() == pytest.approx(18.8495559)
+
+
+def test_tables_travel_as_json_or_parquet(client):
+    for rows, form in ((3, '"columns"'), (3000, '"parquet"')):
+        table = pd.DataFrame({"n": range(rows), "s": ["a", None, "c"] * (rows // 3)})
+        text = client._serialize(table)
+        assert form in text and not objects.has_pickle(text)
+        pd.testing.assert_frame_equal(data.decode(json.loads(text[len(objects.FORMAT):])["answer"]), table)
+
+
+def test_what_can_not_be_sent_is_named(client, tmp_path):
+    with pytest.raises(data.NotData, match="TextIOWrapper can.t be sent"):
+        client._serialize((tmp_path / "f").open("w"))

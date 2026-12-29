@@ -11,7 +11,7 @@ setuptools.setup(
      long_description=long_description,
    long_description_content_type="text/markdown",
      url="https://github.com/upenn/PennGrader",
-     packages=['penngrader'],
+     packages=['penngrader', 'penngrader.answers'],
      install_requires=['dill','pyyaml'],
      extras_require={'staff': ['pandas','numpy']},
      classifiers=[
