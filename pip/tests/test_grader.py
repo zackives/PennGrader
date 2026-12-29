@@ -39,8 +39,9 @@ def test_grade_uses_api_keys(monkeypatch, tmp_path, capsys):
             }
         )
         if "token_generator" in request_obj.full_url:
-            return MockResponse(b'{"token1": "tokA", "token2": "tokB"}')
-        return MockResponse(b'"ok"')
+            return MockResponse(json.dumps(
+                {"statusCode": 200, "body": '{"token1": "tokA", "token2": "tokB"}'}).encode())
+        return MockResponse(b'{"statusCode": 200, "body": "ok"}')
 
     monkeypatch.setattr(grader.urllib.request, "urlopen", fake_urlopen)
 

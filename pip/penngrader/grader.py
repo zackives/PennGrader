@@ -25,7 +25,10 @@ class PennGrader:
             self.grader_api_key = config['grader_api_key']
             self.token_generator_api_key = config.get('token_generator_api_key')
 
-            self.homework_id = course_name + "_HW" + str(homework_id)
+            if isinstance(homework_id, int):
+                self.homework_id = course_name + "_HW" + str(homework_id)
+            else:
+                self.homework_id = homework_id
             self.student_id = str(student_id)
             self.student_secret = str(secret)
             self.course_name = course_name
@@ -51,7 +54,15 @@ class PennGrader:
         }
         response = self._send_request(request, self.grader_api_url, self.grader_api_key)
         
-        return response
+        try:
+            if response is not None:
+                response = json.loads(response)
+                if response.get('statusCode') != 200:
+                    print('There was an error on the backend: ' + response['body'])
+                else:
+                    print(response.get('body', response))
+        except:
+            pass
 
     def _send_request(self, request, api_url, api_key):
         params = json.dumps(request).encode('utf-8')
