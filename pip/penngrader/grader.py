@@ -17,6 +17,8 @@ STUDENT_GRADE_REQUEST = 'STUDENT_GRADE'
 
 # Longest time to wait for a result, in seconds
 _MAX_WAIT_LIMIT = 900
+# Extra time at that limit, because the grader also stops at 15 minutes and then reports why
+_LAST_CHECK_SECONDS = 30
 # The time between checks grows from the first value to the second
 _FIRST_CHECK_SECONDS, _LONGEST_CHECK_SECONDS = 2, 20
 # The backend's status code for an answer that is still being graded
@@ -100,6 +102,8 @@ class PennGrader:
 
     def _wait_for_result(self, test_case_id, max_wait):
         deadline = _time.monotonic() + max_wait
+        if max_wait == _MAX_WAIT_LIMIT:
+            deadline += _LAST_CHECK_SECONDS
         delay = _FIRST_CHECK_SECONDS
         if max_wait:
             print('Waiting up to {:g} minutes for the result...'.format(round(max_wait / 60, 1)))
@@ -117,8 +121,8 @@ class PennGrader:
                 continue  # The connection dropped. The answer is still being graded.
             if reply.get('statusCode') not in (None, _IN_PROGRESS):
                 return self._print_reply(reply)
-        print('Your answer is still being graded, and your score will be saved when it is done. '
-              'You don\'t need to submit it again.\n'
+        print('Your answer is still being graded. If grading finishes, your score will be saved, '
+              'so you don\'t need to submit it again now.\n'
               'To see the result, run: grader.check({!r})'.format(test_case_id))
 
     def _result_request(self, test_case_id):

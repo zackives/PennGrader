@@ -130,10 +130,11 @@ def test_waits_through_brief_failures(client, capsys):
     assert all(r["check"] is True and "answer" not in r for r in client.sent[1:]) and len(client.sent) == 7
 
 
-def test_stops_waiting_and_checks_later(client, capsys):
+@pytest.mark.parametrize("max_wait, waited", [(600, 600), (900, 930)])
+def test_stops_waiting_and_checks_later(client, capsys, max_wait, waited):
     client.replies = [ACCEPTED, RUNNING]
-    client.grade("q1", 1, max_wait=900)
-    assert client.now == 900 and 40 < len(client.sent) < 60
+    client.grade("q1", 1, max_wait=max_wait)
+    assert client.now == waited and len(client.sent) < 60
     assert "grader.check('q1')" in capsys.readouterr().out
     client.replies = [SCORE]
     client.check("q1")
