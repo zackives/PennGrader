@@ -109,7 +109,7 @@ By default, `grade` waits for the score in a single request, which can last up t
 grader.grade(test_case_id = TEST_CASE_NAME, answer = ANSWER, max_wait = 600)
 ```
 
-The answer is graded in the background while the cell checks for the score. Grading an answer can take up to 14 minutes. If the score isn't ready in time, the backend keeps grading and saves it. To see it later, without submitting the answer again:
+The answer is graded in the background while the cell checks for the score. Grading an answer can take up to 15 minutes. If the score isn't ready in time, the backend keeps grading and saves it. To see it later, without submitting the answer again:
 
 ```
 grader.check(TEST_CASE_NAME)
