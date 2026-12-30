@@ -257,6 +257,19 @@ def test_other_addresses_get_pickles(client, monkeypatch, capsys, version, route
         client.grade("q1", (i for i in [1]))
 
 
+@pytest.mark.parametrize("new, route, form", [("/Grade", "Grade", "json"), ("/Other", "Other", "json"),
+                                             (None, "TestSandbox", "pickle"), ("", "TestSandbox", "pickle")])
+def test_config_can_hold_old_and_new_addresses(client, tmp_path, new, route, form):
+    config = yaml.safe_load((tmp_path / "config.yaml").read_text())
+    config["grader_api_url"] = "https://example.com/TestSandbox"
+    if new is not None:
+        config["grader_api_url_v2"] = new and "https://example.com" + new
+    (tmp_path / "both.yaml").write_text(yaml.safe_dump(config))
+    made = grader.PennGrader(str(tmp_path / "both.yaml"), 1, "12345678", "pw", "course")
+    assert made.grader_api_url == "https://example.com/" + route
+    assert made._serialize(42).startswith(objects.FORMAT) == (form == "json")
+
+
 @pytest.mark.parametrize("content, text", [
     (None, "was not found. Run the cell"), ("", "empty or damaged"), ("a: [", "empty or damaged"),
     ("grader_api_url: x\ngrader_api_key: k", "has no token_generator_url")])

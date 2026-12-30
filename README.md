@@ -52,6 +52,13 @@ In principle you can include `notebook-config.yaml` with the student notebook. I
 
 From client 0.5.15, `PennGrader` sends the notebook's Python version with each answer. The `/Grade` address grades with the same version, or with the closest one that it has. Earlier clients don't send a version, and `/Grade` uses its default for them. The other addresses each have one version. They also get answers as pickles, as before; only `/Grade` gets JSON and source code.
 
+`notebook-config.yaml` can hold both addresses, so that students with different client versions can use the same file. Client 0.5.15 uses `grader_api_url_v2` if it is there. Earlier clients ignore it and use `grader_api_url`:
+
+```
+grader_api_url: "https://.../ColabSandbox313"
+grader_api_url_v2: "https://.../Grade"
+```
+
 Answers that are data, or source code from an older Python than the grader's, need no matching version. The client prints a warning if the versions differ and the answer contains a pickle, or source code from a newer Python.
 
 [PennGrader_Homework_Template.ipynb](./Test%20Client%20Notebook/PennGrader_Homework_Template.ipynb)

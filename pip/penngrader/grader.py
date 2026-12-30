@@ -87,7 +87,9 @@ class PennGrader:
             raise Exception("Student ID cannot contain '_'")
 
         config = _read_config(config_filename)
-        self.grader_api_url = config['grader_api_url']
+        # Earlier clients only know grader_api_url, so a file can hold both addresses
+        self._sends_source = bool(config.get('grader_api_url_v2'))
+        self.grader_api_url = config.get('grader_api_url_v2') or config['grader_api_url']
         self.token_generator_url = config['token_generator_url']
         self.grader_api_key = config['grader_api_key']
         self.token_generator_api_key = config.get('token_generator_api_key')
@@ -249,7 +251,7 @@ class PennGrader:
         if graders is None or graders == ours:
             return
         if _objects.has_pickle(serialized) or \
-                self._route() not in _READS_SOURCE and self._has_code(serialized):
+                not self._reads_source() and self._has_code(serialized):
             print('Warning: this notebook runs Python {}, and your answer was graded with Python {}. Part of it could '
                   'not be sent as source code, so it may fail or behave differently.'.format(ours, graders))
         elif _objects.has_source(serialized) and _minor(ours) > _minor(graders):
@@ -259,6 +261,9 @@ class PennGrader:
     def _route(self):
         return self.grader_api_url.rstrip('/').rsplit('/', 1)[-1]
 
+    def _reads_source(self):
+        return self._sends_source or self._route() in _READS_SOURCE
+
     def _has_code(self, pickled):
         """Does pickled data hold functions or classes?"""
         raw = base64.b64decode(pickled)
@@ -266,7 +271,7 @@ class PennGrader:
 
     def _serialize(self, obj):
         try:
-            if self._route() in _READS_SOURCE:
+            if self._reads_source():
                 return _objects.dumps(obj)
             return base64.b64encode(dill.dumps(obj, recurse=True)).decode('utf-8')
         except _errors.AnswerProblem as problem:
