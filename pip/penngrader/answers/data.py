@@ -26,6 +26,8 @@ _BIG = 2 ** 53
 class NotData(Exception):
     """The value can't be sent as data."""
 
+    culprit = None  # The value inside it that caused this, once known, in a tuple
+
 
 class NeedsCode(Exception):
     """The input holds code or objects, which only the student's sandbox may open."""

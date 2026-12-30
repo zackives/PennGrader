@@ -50,7 +50,7 @@ Your homework specification should tell the students to upload their final noteb
 
 In principle you can include `notebook-config.yaml` with the student notebook. In practice you'll want to use a `%%writefile` cell to write the contents of `notebook-config.yaml` to a local file via the notebook.
 
-From client 0.5.15, `PennGrader` sends the notebook's Python version with each answer. The `/Grade` address grades with the same version, or with the closest one that it has. Earlier clients don't send a version, and `/Grade` uses its default for them. The other addresses each have one version.
+From client 0.5.15, `PennGrader` sends the notebook's Python version with each answer. The `/Grade` address grades with the same version, or with the closest one that it has. Earlier clients don't send a version, and `/Grade` uses its default for them. The other addresses each have one version. They also get answers as pickles, as before; only `/Grade` gets JSON and source code.
 
 Answers that are data, or source code from an older Python than the grader's, need no matching version. The client prints a warning if the versions differ and the answer contains a pickle, or source code from a newer Python.
 

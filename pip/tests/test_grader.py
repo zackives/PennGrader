@@ -1,14 +1,16 @@
+import base64
 import json
 import os
 import sys
 import urllib.request
 from urllib.error import HTTPError, URLError
 
+import dill
 import pandas as pd
 import pytest
 import yaml
 import penngrader.grader as grader
-from penngrader.answers import data, objects
+from penngrader.answers import data, errors, objects
 
 
 class MockResponse:
@@ -87,7 +89,7 @@ def client(monkeypatch, tmp_path):
     """A client whose grader replies come from client.replies, with a simulated clock."""
     config_file = tmp_path / "config.yaml"
     config_file.write_text(yaml.safe_dump({
-        "grader_api_url": "https://example.com/grader", "grader_api_key": "k",
+        "grader_api_url": "https://example.com/Grade", "grader_api_key": "k",
         "token_generator_url": "https://example.com/token_generator"}))
     pg = grader.PennGrader(str(config_file), 1, "12345678", "pw", "course")
     pg.replies, pg.sent, pg.timeouts, pg.now = [], [], [], 0.0
@@ -163,7 +165,7 @@ def test_backend_without_background_grading(client, capsys):
 def test_grading_error_and_lost_access(client, capsys):
     client.replies = [ACCEPTED, {"statusCode": 400, "body": "Broken answer"}]
     client.grade("q1", 1, max_wait=60)
-    assert "error on the backend: Broken answer" in capsys.readouterr().out
+    assert "not scored. Broken answer\nAny earlier score" in capsys.readouterr().out
     client.replies = [ACCEPTED, http_error(403)]
     with pytest.raises(SystemExit):
         client.grade("q1", 1, max_wait=60)
@@ -223,14 +225,10 @@ def test_large_answer_is_not_sent(client):
     ((3, 13), "3.13", "Grade", ()),
     ((3, 11), "3.12", "Grade", ("pickle",)),
     ((3, 15), "3.14", "Grade", ("source", "pickle")),
-    ((3, 13), None, "ColabSandbox313", ()),
-    ((3, 12), None, "TestSandbox", ("pickle",)),
-    ((3, 13), None, "ColabSandbox", ("source", "pickle")),
-    ((3, 13), None, "Other", ()),
+    ((3, 15), None, "Grade", ()),
 ])
 def test_python_version_is_sent_and_checked(client, monkeypatch, capsys, version, reply, route, warned):
     monkeypatch.setattr(grader._sys, "version_info", (*version, 0))
-    client.grader_api_url = "https://example.com/default/" + route
     for kind, text in (("data", '{"$":"tuple"}'), ("source", '{"$":"function"}'),
                        ("pickle", '{"$":"function","v":{"$":"pickle"}}')):
         monkeypatch.setattr(client, "_serialize", lambda answer: text)
@@ -240,6 +238,43 @@ def test_python_version_is_sent_and_checked(client, monkeypatch, capsys, version
         output = capsys.readouterr().out
         assert ("Warning: this notebook runs Python {}.{}".format(*version) in output) == (kind in warned)
         assert "You earned" in output
+
+
+@pytest.mark.parametrize("version, route, warned", [
+    ((3, 12), "ColabSandbox", False), ((3, 12), "ColabSandbox313", True), ((3, 13), "TestSandbox", True),
+    ((3, 13), "Other", False)])
+def test_other_addresses_get_pickles(client, monkeypatch, capsys, version, route, warned):
+    monkeypatch.setattr(grader._sys, "version_info", (*version, 0))
+    client.grader_api_url = "https://example.com/default/" + route
+    client.replies = [SCORE]
+    function = eval("lambda x: x + 1", {"__name__": "__main__"})
+    for answer, warns in ((42, False), (function, warned)):
+        client.grade("q1", answer)
+        sent = dill.loads(base64.b64decode(client.sent[-1]["answer"]))
+        assert (sent(1) == 2) if warns or answer is function else sent == 42
+        assert ("Warning: this notebook" in capsys.readouterr().out) == warns
+    with pytest.raises(SystemExit, match="not submitted. Your answer is a generator.*list"):
+        client.grade("q1", (i for i in [1]))
+
+
+@pytest.mark.parametrize("content, text", [
+    (None, "was not found. Run the cell"), ("", "empty or damaged"), ("a: [", "empty or damaged"),
+    ("grader_api_url: x\ngrader_api_key: k", "has no token_generator_url")])
+def test_config_problems_are_explained(tmp_path, content, text):
+    if content is not None:
+        (tmp_path / "c.yaml").write_text(content)
+    with pytest.raises(SystemExit, match=text):
+        grader.PennGrader(str(tmp_path / "c.yaml"), 1, "12345678", "pw", "course")
+
+
+def test_setup_and_empty_answers_are_checked(client, tmp_path, capsys):
+    for student, homework, name, warned in (("12345678", "1", "course_HW1", False), ("99999999", 1, "course_HW1", True),
+                                            (123, "course_HW2", "course_HW2", True)):
+        made = grader.PennGrader(str(tmp_path / "config.yaml"), homework, student, "pw", "course")
+        assert made.homework_id == name and ("Warning" in capsys.readouterr().out) == warned
+    client.replies = [SCORE]
+    client.grade("q1", None)
+    assert "Note: your answer is None" in capsys.readouterr().out and len(client.sent) == 1
 
 
 def test_staff_lookup_keeps_fractional_scores(monkeypatch, tmp_path, capsys):
@@ -288,10 +323,10 @@ def test_functions_and_objects_travel_as_source(client):
 
 def test_code_that_this_python_cannot_open_is_explained():
     head = objects.FORMAT + '{"answer":'
-    with pytest.raises(ImportError, match="runs Python .* no module gone"):
+    with pytest.raises(errors.AnswerProblem, match="package gone, which the grader"):
         objects.loads(head + '{"$":"module","name":"gone"}}')
     node = {"$": "function", "module": "__main__", "source": "def f(: pass", "free": [], "flags": 0, "id": 1}
-    with pytest.raises(ValueError, match="runs Python .* cannot read"):
+    with pytest.raises(errors.AnswerProblem, match="runs Python .* can't read"):
         objects.loads(head + json.dumps(node) + "}")
 
 
@@ -304,5 +339,5 @@ def test_tables_travel_as_json_or_parquet(client):
 
 
 def test_what_can_not_be_sent_is_named(client, tmp_path):
-    with pytest.raises(data.NotData, match="TextIOWrapper can.t be sent"):
+    with pytest.raises(SystemExit, match="not submitted. Your answer is an open file"):
         client._serialize((tmp_path / "f").open("w"))

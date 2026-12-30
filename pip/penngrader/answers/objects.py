@@ -18,13 +18,14 @@ import json
 import linecache
 import os
 import pickle
+import re
 import site
 import sys
 import sysconfig
 import types
 import __future__
 
-from . import data
+from . import data, errors
 
 FORMAT = 'penngrader-json:'
 _FUTURE = {name: getattr(__future__, name).compiler_flag for name in __future__.all_feature_names}
@@ -36,15 +37,19 @@ class NoSource(Exception):
 
 
 def dumps(answer):
-    """Return the answer as text for the grader."""
-    node = ObjectEncoder().encode(answer)
+    """Return the answer as text for the grader. Raises AnswerProblem if it can't be sent."""
     try:
-        data.Decoder().decode(node)
-    except data.NeedsCode:
+        node = ObjectEncoder().encode(answer)
         try:
-            ObjectDecoder().load(node)
-        except Exception as reason:
-            node = ObjectEncoder().pickled(answer, reason)
+            data.Decoder().decode(node)
+        except data.NeedsCode:
+            try:
+                ObjectDecoder().load(node)
+            except Exception as reason:
+                node = ObjectEncoder().pickled(answer, reason)
+    except data.NotData as problem:
+        culprit, reason = problem.culprit or (answer, problem)
+        raise errors.AnswerProblem(errors.cannot_send(answer, culprit, reason)) from None
     return FORMAT + json.dumps({'version': 1, 'python': list(sys.version_info[:2]), 'answer': node},
                                allow_nan=False, separators=(',', ':'))
 
@@ -173,7 +178,8 @@ def compile_function(source, free, flags):
         outer = ast.parse('def outer({}): pass'.format(', '.join(free)))
         outer.body[0].body = body
         body = outer.body
-    code = compile(ast.Module(body, []), '<answer>', 'exec', _flag_bits(flags), dont_inherit=True)
+    filename = errors.add_source(source, shift=source[:1] in ' \t')
+    code = compile(ast.Module(body, []), filename, 'exec', _flag_bits(flags), dont_inherit=True)
     name = '<lambda>' if source.startswith(('lambda', '(')) else body[0].body[0].name if free else body[0].name
     if free:
         code = next(item for item in code.co_consts if isinstance(item, types.CodeType) and item.co_name == 'outer')
@@ -432,7 +438,9 @@ class ObjectEncoder(data.Encoder):
                 raise data.NotData('it is an open file')
             raw = dill.dumps(value, recurse=True)
         except Exception:
-            raise data.NotData('{} can\'t be sent to the grader ({})'.format(_describe(value), reason))
+            problem = data.NotData('{} can\'t be sent to the grader'.format(_describe(value)))
+            problem.culprit = getattr(reason, 'culprit', None) or (value, reason)
+            raise problem
         return self.remember(value, {'$': 'pickle', 'v': base64.b64encode(raw).decode('ascii')})
 
 
@@ -481,7 +489,7 @@ class ObjectDecoder(data.Decoder):
     def other(self, node):
         read = getattr(self, 'open_' + str(node['$']), None)
         if read is None:
-            raise ValueError('Unknown value in the answer: {}'.format(node['$']))
+            raise errors.AnswerProblem(errors.UNREADABLE)
         return read(node)
 
     def scope(self, module):
@@ -500,8 +508,7 @@ class ObjectDecoder(data.Decoder):
         try:
             return importlib.import_module(node['name'])
         except ModuleNotFoundError as error:
-            raise ImportError('The grader runs Python {}.{}, which has no module {}'.format(
-                *sys.version_info[:2], error.name)) from None
+            raise errors.AnswerProblem(errors.missing(error.name)) from None
 
     def open_local_module(self, node):
         module = types.ModuleType(node['name'])
@@ -515,7 +522,7 @@ class ObjectDecoder(data.Decoder):
     def open_global(self, node):
         value = find(node['module'], node['name'])
         if value is None:
-            raise ImportError('The grader has no {}.{}'.format(node['module'], node['name']))
+            raise errors.AnswerProblem(errors.missing(node['module'], node['name']))
         return self.know(node, value)
 
     def open_unavailable(self, node):
@@ -554,7 +561,8 @@ class ObjectDecoder(data.Decoder):
         outer = ast.parse('def outer({}): return {}'.format(', '.join(cells), node['name']))
         outer.body[0].body = body + outer.body[0].body
         names = {}
-        exec(compile(outer, '<answer>', 'exec', _flag_bits(node['flags']), dont_inherit=True), scope, names)
+        filename = errors.add_source(node['source'], shift=node['source'][:1] in ' \t')
+        exec(compile(outer, filename, 'exec', _flag_bits(node['flags']), dont_inherit=True), scope, names)
         value = names['outer'](*(cell.cell_contents for cell in cells.values()))
         value.__qualname__ = node['qualname']
         self.know(node, value)
@@ -594,8 +602,7 @@ class ObjectDecoder(data.Decoder):
         return value
 
     def open_pickle(self, node):
-        import dill
-        return self.know(node, dill.loads(base64.b64decode(node['v'])))
+        return self.know(node, load_pickle(base64.b64decode(node['v'])))
 
 
 class _CellScope:
@@ -628,10 +635,39 @@ def _restore(value, state):
         setattr(value, name, item)
 
 
+def load_pickle(raw):
+    """Open pickled data. Runs the student's code."""
+    import dill
+    try:
+        return dill.loads(raw)
+    except ModuleNotFoundError as error:
+        problem = errors.missing(error.name)
+    except errors.AnswerProblem:
+        raise
+    except Exception as error:
+        found = re.match(r"Can't get attribute '([^']+)' on <module '([^']+)'", str(error))
+        if found and found[2] != '__main__':
+            problem = errors.missing(found[2], found[1])
+        else:
+            problem = 'The grader could not open your answer, because it was sent as a pickle, which depends on the ' \
+                      'versions of Python and its packages. The grader runs Python {}. Submit plain values such as ' \
+                      'numbers, lists or a DataFrame if you can, and upgrade penngrader-client. The error was: {}'.format(errors.PYTHON,
+                                                                                         errors.explain(error))
+    raise errors.AnswerProblem(problem)
+
+
+def parse(text):
+    """Return the parts of an answer, without opening it."""
+    try:
+        return json.loads(text[len(FORMAT):])['answer']
+    except (ValueError, KeyError, TypeError):
+        raise errors.AnswerProblem(errors.UNREADABLE) from None
+
+
 def loads(text):
     """Open an answer. Runs the student's code."""
     try:
-        return ObjectDecoder().load(json.loads(text[len(FORMAT):])['answer'])
+        return ObjectDecoder().load(parse(text))
     except SyntaxError as error:
-        raise ValueError('The grader runs Python {}.{}, which cannot read part of this code: {}'.format(
-            *sys.version_info[:2], error)) from None
+        raise errors.AnswerProblem('The grader runs Python {}, which can\'t read part of your code: {}'.format(
+            errors.PYTHON, error)) from None
