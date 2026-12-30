@@ -219,13 +219,35 @@ def test_large_answer_is_not_sent(client):
     assert len(json.dumps(client.sent[0])) < 6 * 2**20
 
 
-@pytest.mark.parametrize("version, route, warns", [
-    ((3, 12), "ColabSandbox313", True), ((3, 13), "ColabSandbox313", False), ((3, 12), "Other", False)])
-def test_python_mismatch_warning(client, monkeypatch, capsys, version, route, warns):
+BASE = "https://example.com/default/"
+LISTED = {"3.12": BASE + "A", "3.13": BASE + "B", "3.14": BASE + "C"}
+
+
+@pytest.mark.parametrize("version, default, listed, route, warning", [
+    ((3, 12), "C", LISTED, "A", None),
+    ((3, 14), "C", LISTED, "C", None),
+    ((3, 11), "C", LISTED, "C", "3.14"),
+    ((3, 15), "B", LISTED, "B", "3.13"),
+    ((3, 11), "Other", LISTED, "Other", None),
+    ((3, 10), "C", {3.1: BASE + "D"}, "D", None),
+    ((3, 12), "C", {3.12: BASE + "A"}, "A", None),
+    ((3, 12), "ColabSandbox313", None, "ColabSandbox313", "3.13"),
+    ((3, 13), "ColabSandbox313", None, "ColabSandbox313", None),
+    ((3, 12), "Other", None, "Other", None),
+])
+def test_grader_matches_the_python_version(monkeypatch, tmp_path, capsys, version, default, listed, route, warning):
     monkeypatch.setattr(grader._sys, "version_info", (*version, 0))
-    client.grader_api_url = "https://example.com/default/" + route
-    client._check_python_version()
-    assert ("runs Python 3.12, but the grader for this course runs Python 3.13" in capsys.readouterr().out) == warns
+    config = {"grader_api_url": BASE + default, "grader_api_key": "k", "token_generator_url": "https://example.com/t"}
+    if listed:
+        config["grader_api_urls"] = listed
+    (tmp_path / "c.yaml").write_text(yaml.safe_dump(config))
+    client = grader.PennGrader(str(tmp_path / "c.yaml"), 1, "12345678", "pw", "course")
+    assert client.grader_api_url == BASE + route
+    output = capsys.readouterr().out
+    assert ("Warning" in output) == (warning is not None)
+    if warning:
+        assert "runs Python {}.{}, and this course has no grader".format(*version) in output
+        assert "graded with Python {}.".format(warning) in output
 
 
 def test_staff_lookup_keeps_fractional_scores(monkeypatch, tmp_path, capsys):

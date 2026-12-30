@@ -50,6 +50,15 @@ Your homework specification should tell the students to upload their final noteb
 
 In principle you can include `notebook-config.yaml` with the student notebook. In practice you'll want to use a `%%writefile` cell to write the contents of `notebook-config.yaml` to a local file via the notebook.
 
+`notebook-config.yaml` can list a grader for each Python version. From client 0.5.15, `PennGrader` picks the one that matches the notebook. If none matches, it prints a warning and uses `grader_api_url`, which earlier clients always use:
+
+```
+grader_api_url: "https://.../TestSandbox"
+grader_api_urls:
+  "3.13": "https://.../ColabSandbox313"
+  "3.14": "https://.../TestSandbox"
+```
+
 [PennGrader_Homework_Template.ipynb](./Test%20Client%20Notebook/PennGrader_Homework_Template.ipynb)
 
 ### Linking to Gradescope
