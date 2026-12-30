@@ -123,7 +123,7 @@ def test_default_request_is_unchanged(client, capsys):
     client.replies = [SCORE]
     client.grade("q1", 1)
     assert set(client.sent[0]) == {"homework_id", "student_id", "secret", "test_case_id", "answer",
-                                   "token_test", "token_save"}
+                                   "token_test", "token_save", "python"}
     assert "You earned 5/5" in capsys.readouterr().out
 
 
@@ -219,35 +219,27 @@ def test_large_answer_is_not_sent(client):
     assert len(json.dumps(client.sent[0])) < 6 * 2**20
 
 
-BASE = "https://example.com/default/"
-LISTED = {"3.12": BASE + "A", "3.13": BASE + "B", "3.14": BASE + "C"}
-
-
-@pytest.mark.parametrize("version, default, listed, route, warning", [
-    ((3, 12), "C", LISTED, "A", None),
-    ((3, 14), "C", LISTED, "C", None),
-    ((3, 11), "C", LISTED, "C", "3.14"),
-    ((3, 15), "B", LISTED, "B", "3.13"),
-    ((3, 11), "Other", LISTED, "Other", None),
-    ((3, 10), "C", {3.1: BASE + "D"}, "D", None),
-    ((3, 12), "C", {3.12: BASE + "A"}, "A", None),
-    ((3, 12), "ColabSandbox313", None, "ColabSandbox313", "3.13"),
-    ((3, 13), "ColabSandbox313", None, "ColabSandbox313", None),
-    ((3, 12), "Other", None, "Other", None),
+@pytest.mark.parametrize("version, reply, route, warned", [
+    ((3, 13), "3.13", "Grade", ()),
+    ((3, 11), "3.12", "Grade", ("pickle",)),
+    ((3, 15), "3.14", "Grade", ("source", "pickle")),
+    ((3, 13), None, "ColabSandbox313", ()),
+    ((3, 12), None, "TestSandbox", ("pickle",)),
+    ((3, 13), None, "ColabSandbox", ("source", "pickle")),
+    ((3, 13), None, "Other", ()),
 ])
-def test_grader_matches_the_python_version(monkeypatch, tmp_path, capsys, version, default, listed, route, warning):
+def test_python_version_is_sent_and_checked(client, monkeypatch, capsys, version, reply, route, warned):
     monkeypatch.setattr(grader._sys, "version_info", (*version, 0))
-    config = {"grader_api_url": BASE + default, "grader_api_key": "k", "token_generator_url": "https://example.com/t"}
-    if listed:
-        config["grader_api_urls"] = listed
-    (tmp_path / "c.yaml").write_text(yaml.safe_dump(config))
-    client = grader.PennGrader(str(tmp_path / "c.yaml"), 1, "12345678", "pw", "course")
-    assert client.grader_api_url == BASE + route
-    output = capsys.readouterr().out
-    assert ("Warning" in output) == (warning is not None)
-    if warning:
-        assert "runs Python {}.{}, and this course has no grader".format(*version) in output
-        assert "graded with Python {}.".format(warning) in output
+    client.grader_api_url = "https://example.com/default/" + route
+    for kind, text in (("data", '{"$":"tuple"}'), ("source", '{"$":"function"}'),
+                       ("pickle", '{"$":"function","v":{"$":"pickle"}}')):
+        monkeypatch.setattr(client, "_serialize", lambda answer: text)
+        client.replies = [dict(SCORE, python=reply) if reply else SCORE]
+        client.grade("q1", 1)
+        assert client.sent[-1]["python"] == "{}.{}".format(*version)
+        output = capsys.readouterr().out
+        assert ("Warning: this notebook runs Python {}.{}".format(*version) in output) == (kind in warned)
+        assert "You earned" in output
 
 
 def test_staff_lookup_keeps_fractional_scores(monkeypatch, tmp_path, capsys):
@@ -289,9 +281,18 @@ def test_functions_and_objects_travel_as_source(client):
     exec(compile(CELL, "<ipython-1>", "exec", dont_inherit=True), scope)
     for name, check in (("area", lambda f: f(1)), ("Shape", lambda c: c(1).size())):
         text = client._serialize(scope[name])
-        assert "return x * K  # a comment" in text and not objects.has_pickle(text)
+        assert "return x * K  # a comment" in text and not objects.has_pickle(text) and objects.has_source(text)
         assert check(objects.loads(text)) == pytest.approx(9.42477796)
     assert objects.loads(client._serialize(scope["Shape"](2))).size() == pytest.approx(18.8495559)
+
+
+def test_code_that_this_python_cannot_open_is_explained():
+    head = objects.FORMAT + '{"answer":'
+    with pytest.raises(ImportError, match="runs Python .* no module gone"):
+        objects.loads(head + '{"$":"module","name":"gone"}}')
+    node = {"$": "function", "module": "__main__", "source": "def f(: pass", "free": [], "flags": 0, "id": 1}
+    with pytest.raises(ValueError, match="runs Python .* cannot read"):
+        objects.loads(head + json.dumps(node) + "}")
 
 
 def test_tables_travel_as_json_or_parquet(client):

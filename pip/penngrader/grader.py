@@ -26,7 +26,7 @@ _LAST_CHECK_SECONDS = 30
 _FIRST_CHECK_SECONDS, _LONGEST_CHECK_SECONDS = 2, 20
 # The backend's status code for an answer that is still being graded
 _IN_PROGRESS = 202
-# The Python version behind each grading address, for configuration files that don't list the versions
+# The Python version behind the grading addresses that don't choose one or report it
 _GRADER_PYTHON = {'ColabSandbox': '3.12', 'ColabSandbox313': '3.13', 'TestSandbox': '3.14'}
 _SCORE_PATTERN = _re.compile(r'(?:Correct! )?You earned (\S+)/(\S+) points')
 
@@ -55,20 +55,8 @@ def _python_version():
     return '{}.{}'.format(*_sys.version_info[:2])
 
 
-def _choose_grader(config):
-    """Return the grading address for this Python version, and the version that it runs if known.
-
-    grader_api_urls lists an address for each version. grader_api_url is used when none of them matches, and by
-    earlier clients.
-    """
-    default = config['grader_api_url']
-    # Without quotes, YAML reads 3.10 as the number 3.1
-    graders = {'3.10' if version == 3.1 else str(version): url
-               for version, url in (config.get('grader_api_urls') or {}).items()}
-    if _python_version() in graders:
-        return graders[_python_version()], _python_version()
-    listed = [version for version, url in graders.items() if url == default]
-    return default, listed[0] if listed else _GRADER_PYTHON.get(default.rstrip('/').rsplit('/', 1)[-1])
+def _minor(version):
+    return int(version.split('.')[1])
 
 
 class PennGrader:
@@ -80,7 +68,7 @@ class PennGrader:
         with open(config_filename) as config_file:
             config = yaml.safe_load(config_file)
 
-            self.grader_api_url, self.grader_python = _choose_grader(config)
+            self.grader_api_url = config['grader_api_url']
             self.token_generator_url = config['token_generator_url']
             self.grader_api_key = config['grader_api_key']
             self.token_generator_api_key = config.get('token_generator_api_key')
@@ -94,13 +82,6 @@ class PennGrader:
             self.course_name = course_name
             print('PennGrader initialized with Student ID: {}'.format(self.student_id))
             print('\nMake sure this correct or we will not be able to store your grade')
-            if self._python_differs():
-                print('\nWarning: this notebook runs Python {}, and this course has no grader for that version. Your '
-                      'answers will be graded with Python {}. Answers that contain functions, classes or other '
-                      'objects may fail or behave differently.'.format(_python_version(), self.grader_python))
-
-    def _python_differs(self):
-        return self.grader_python is not None and self.grader_python != _python_version()
 
         
     def grade(self, test_case_id, answer, max_wait=None):
@@ -126,6 +107,7 @@ class PennGrader:
             'secret': self.student_secret,
             'test_case_id' : test_case_id,
             'answer' : serialized,
+            'python' : _python_version(),
             'token_test' : token_test,
             'token_save' : token_save
         }
@@ -133,7 +115,9 @@ class PennGrader:
         if max_wait is not None:
             request['background'] = True
             timeout = _http.TIMEOUT_SECONDS
-        return self._show(self._send_request(request, timeout), test_case_id, max_wait)
+        reply = self._send_request(request, timeout)
+        self._warn_about_python(serialized, reply)
+        return self._show(reply, test_case_id, max_wait)
 
     def check(self, test_case_id, max_wait=0):
         """Print and return the score of the last answer submitted with max_wait, without submitting it again.
@@ -234,9 +218,18 @@ class PennGrader:
             raise SystemExit('Your answer was not submitted. Token generation error: {}'.format(reply.get('body')))
         return json.loads(reply['body'])
 
+    def _warn_about_python(self, serialized, reply):
+        """Warn if the grader's Python version can affect this answer. Data and older source code work in any version."""
+        route = self.grader_api_url.rstrip('/').rsplit('/', 1)[-1]
+        ours, graders = _python_version(), reply.get('python') or _GRADER_PYTHON.get(route)
+        if graders is None or graders == ours:
+            return
+        if _objects.has_pickle(serialized):
+            print('Warning: this notebook runs Python {}, and your answer was graded with Python {}. Part of it could '
+                  'not be sent as source code, so it may fail or behave differently.'.format(ours, graders))
+        elif _objects.has_source(serialized) and _minor(ours) > _minor(graders):
+            print('Warning: this notebook runs Python {}, and your answer was graded with Python {}. It may fail if it '
+                  'uses features that are new in Python {}.'.format(ours, graders, ours))
+
     def _serialize(self, obj):
-        serialized = _objects.dumps(obj)
-        if _objects.has_pickle(serialized) and self._python_differs():
-            print('Warning: part of this answer could not be sent as source code, so it may fail in Python {}.'.format(
-                self.grader_python))
-        return serialized
+        return _objects.dumps(obj)

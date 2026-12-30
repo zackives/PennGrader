@@ -54,6 +54,11 @@ def has_pickle(text):
     return '"$":"pickle"' in text
 
 
+def has_source(text):
+    """Does the answer hold source code, which an older Python version may not be able to read?"""
+    return '"$":"function"' in text or '"$":"class"' in text
+
+
 def _library_folders():
     folders = {sysconfig.get_path(name) for name in ('stdlib', 'platstdlib', 'purelib', 'platlib')}
     folders.update(site.getsitepackages() if hasattr(site, 'getsitepackages') else [])
@@ -492,7 +497,11 @@ class ObjectDecoder(data.Decoder):
                 scope[name] = self.decode(node)
 
     def open_module(self, node):
-        return importlib.import_module(node['name'])
+        try:
+            return importlib.import_module(node['name'])
+        except ModuleNotFoundError as error:
+            raise ImportError('The grader runs Python {}.{}, which has no module {}'.format(
+                *sys.version_info[:2], error.name)) from None
 
     def open_local_module(self, node):
         module = types.ModuleType(node['name'])
@@ -621,4 +630,8 @@ def _restore(value, state):
 
 def loads(text):
     """Open an answer. Runs the student's code."""
-    return ObjectDecoder().load(json.loads(text[len(FORMAT):])['answer'])
+    try:
+        return ObjectDecoder().load(json.loads(text[len(FORMAT):])['answer'])
+    except SyntaxError as error:
+        raise ValueError('The grader runs Python {}.{}, which cannot read part of this code: {}'.format(
+            *sys.version_info[:2], error)) from None
