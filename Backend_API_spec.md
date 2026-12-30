@@ -53,6 +53,8 @@ Orchestrates grading: fetches test case (using `token_test`), runs grade logic, 
   - `answer` (string, required) — base64/dill-serialized payload or plain text
   - `token_test` (string, required) — from token_generator (token1)
   - `token_save` (string, required) — from token_generator (token2)
+  - `background` (boolean, optional) — grade in the background and reply right away
+- **Checking a background result**: send `homework_id`, `student_id`, `secret`, `test_case_id` and `check: true` to the same path, without tokens or an answer.
 - **Processing**:
   - Calls `get_test_case` API with `homework_id` + `token_test`.
   - Deserializes test case code and libraries from base64/dill format.
@@ -61,6 +63,8 @@ Orchestrates grading: fetches test case (using `token_test`), runs grade logic, 
   - Calls `save_student` API with `token_save` to persist score.
 - **Responses**:
   - `200`: grading message string (includes score and feedback)
+  - `202`: a background answer was accepted, or is still being graded
+  - `404`: `check` found no recent answer for this question, student ID and secret
   - `400`: errors including:
     - Parse errors (malformed payload)
     - Token errors (invalid, expired, already used)
