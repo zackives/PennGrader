@@ -50,6 +50,17 @@ Your homework specification should tell the students to upload their final noteb
 
 In principle you can include `notebook-config.yaml` with the student notebook. In practice you'll want to use a `%%writefile` cell to write the contents of `notebook-config.yaml` to a local file via the notebook.
 
+From client 0.5.15, `PennGrader` sends the notebook's Python version with each answer. The `/Grade` address grades with the same version, or with the closest one that it has. Earlier clients don't send a version, and `/Grade` uses its default for them. The other addresses each have one version. They also get answers as pickles, as before; only `/Grade` gets JSON and source code.
+
+`notebook-config.yaml` can hold both addresses, so that students with different client versions can use the same file. Client 0.5.15 uses `grader_api_url_v2` if it is there. Earlier clients ignore it and use `grader_api_url`:
+
+```
+grader_api_url: "https://.../ColabSandbox313"
+grader_api_url_v2: "https://.../Grade"
+```
+
+Answers that are data, or source code from an older Python than the grader's, need no matching version. The client prints a warning if the versions differ and the answer contains a pickle, or source code from a newer Python.
+
 [PennGrader_Homework_Template.ipynb](./Test%20Client%20Notebook/PennGrader_Homework_Template.ipynb)
 
 ### Linking to Gradescope
@@ -281,11 +292,11 @@ def myfn(x):
 ...
 ```
 
-2. Beware of passing objects that belong to packages not installed on the backend, for instance Apache Spark DataFrames.  Additionally, files and other entities unique to the client machine cannot be pickled / passd.
+2. Objects from packages that the backend doesn't have can't be sent. Files, database connections and other things that exist only on the client can't be sent either. Apache Spark DataFrames arrive as pandas DataFrames, with up to 50,000 rows.
 
-3. Python pickling is notoriously fickle about version mismatches between client and server.  Try to make sure the versions are at least close. You might consider converting more esoteric data into JSON or another similar format, passing as a string, and decoding on the server side.
+3. Answers are sent as JSON where possible, and large tables as Parquet. Functions and classes are sent as source code, together with the functions, imports and values they use, so the Python versions of the client and the backend don't need to match. Anything else is pickled, which does need matching versions. The client warns when that happens and the versions differ.
 
-4. Passing functions must be done as strings, largely to insulate against version mismatches.  You can use the `getsource()` function in the `dill` package to get source code for a client-side function. On the server side you can use `exec` (but be careful to output the results in a new symbol table). Here is an example of how this is done.
+4. Pass functions and classes directly: `grader.grade('bob_test', bob)`. Tests that receive source code as a string and run it with `exec` still work. Here is an example of that older way.
 
 Client side:
 ```

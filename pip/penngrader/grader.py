@@ -11,6 +11,7 @@ import time as _time
 import yaml
 from yaml import Loader, Dumper
 from penngrader import _http
+from penngrader.answers import errors as _errors, objects as _objects
 
 # Request types
 STUDENT_GRADE_REQUEST = 'STUDENT_GRADE'
@@ -25,8 +26,12 @@ _LAST_CHECK_SECONDS = 30
 _FIRST_CHECK_SECONDS, _LONGEST_CHECK_SECONDS = 2, 20
 # The backend's status code for an answer that is still being graded
 _IN_PROGRESS = 202
-# The Python version behind each grading address
-_GRADER_PYTHON = {'ColabSandbox': (3, 12), 'ColabSandbox313': (3, 13), 'TestSandbox': (3, 14)}
+# Its status code when check() finds no recent answer
+_NO_RESULT = 404
+# The grading addresses that read JSON and source code. The others only read pickles.
+_READS_SOURCE = ('Grade',)
+# The Python version behind the grading addresses that don't choose one or report it
+_GRADER_PYTHON = {'ColabSandbox': '3.12', 'ColabSandbox313': '3.13', 'TestSandbox': '3.14'}
 _SCORE_PATTERN = _re.compile(r'(?:Correct! )?You earned (\S+)/(\S+) points')
 
 
@@ -50,38 +55,57 @@ class GradeResult:
         """Show nothing when a cell ends with grade(), because the message was already printed."""
 
 
+def _python_version():
+    return '{}.{}'.format(*_sys.version_info[:2])
+
+
+def _read_config(filename):
+    try:
+        with open(filename) as config_file:
+            config = yaml.safe_load(config_file)
+    except FileNotFoundError:
+        raise SystemExit('{} was not found. Run the cell that creates it first.'.format(filename))
+    except yaml.YAMLError:
+        config = None
+    if not isinstance(config, dict):
+        raise SystemExit('{} is empty or damaged. Create it again from the course\'s copy.'.format(filename))
+    for name in ('grader_api_url', 'grader_api_key', 'token_generator_url'):
+        if name not in config:
+            raise SystemExit('{} has no {}, so it may be out of date. Get the current one from the course staff.'.format(
+                filename, name))
+    return config
+
+
+def _minor(version):
+    return int(version.split('.')[1])
+
+
 class PennGrader:
     
     def __init__(self, config_filename, homework_id, student_id, secret, course_name):
         if '_' in str(student_id):
             raise Exception("Student ID cannot contain '_'")
 
-        with open(config_filename) as config_file:
-            config = yaml.safe_load(config_file)
+        config = _read_config(config_filename)
+        # Earlier clients only know grader_api_url, so a file can hold both addresses
+        self._sends_source = bool(config.get('grader_api_url_v2'))
+        self.grader_api_url = config.get('grader_api_url_v2') or config['grader_api_url']
+        self.token_generator_url = config['token_generator_url']
+        self.grader_api_key = config['grader_api_key']
+        self.token_generator_api_key = config.get('token_generator_api_key')
 
-            self.grader_api_url = config['grader_api_url']
-            self.token_generator_url = config['token_generator_url']
-            self.grader_api_key = config['grader_api_key']
-            self.token_generator_api_key = config.get('token_generator_api_key')
+        if isinstance(homework_id, int) or str(homework_id).isdigit():
+            self.homework_id = course_name + "_HW" + str(homework_id)
+        else:
+            self.homework_id = homework_id
+        self.student_id = str(student_id)
+        self.student_secret = str(secret)
+        self.course_name = course_name
+        print('PennGrader initialized with Student ID: {}'.format(self.student_id))
+        print('\nMake sure this correct or we will not be able to store your grade')
+        if not _re.fullmatch('[0-9]{8}', self.student_id) or self.student_id == '99999999':
+            print('\nWarning: this does not look like a PennID, which has 8 digits. Set STUDENT_ID to your own.')
 
-            if isinstance(homework_id, int):
-                self.homework_id = course_name + "_HW" + str(homework_id)
-            else:
-                self.homework_id = homework_id
-            self.student_id = str(student_id)
-            self.student_secret = str(secret)
-            self.course_name = course_name
-            print('PennGrader initialized with Student ID: {}'.format(self.student_id))
-            print('\nMake sure this correct or we will not be able to store your grade')
-            self._check_python_version()
-
-    def _check_python_version(self):
-        expected = _GRADER_PYTHON.get(self.grader_api_url.rstrip('/').rsplit('/', 1)[-1])
-        if expected and expected != _sys.version_info[:2]:
-            print('\nWarning: this notebook runs Python {}.{}, but the grader for this course runs Python {}.{}. '
-                  'Answers that contain functions or classes may fail.'.format(*_sys.version_info[:2], *expected))
-
-        
     def grade(self, test_case_id, answer, max_wait=None):
         """Submit an answer, print the score and return a GradeResult.
 
@@ -90,6 +114,8 @@ class PennGrader:
         isn't ready in time. With max_wait=0, this returns as soon as the answer is submitted.
         """
         self._check_max_wait(max_wait)
+        if answer is None or answer is ...:
+            print('Note: your answer is {}. Did you run the cell that sets it, or forget to return a value?'.format(answer))
         serialized = self._serialize(answer)
         self._check_size(serialized)
 
@@ -105,6 +131,7 @@ class PennGrader:
             'secret': self.student_secret,
             'test_case_id' : test_case_id,
             'answer' : serialized,
+            'python' : _python_version(),
             'token_test' : token_test,
             'token_save' : token_save
         }
@@ -112,7 +139,9 @@ class PennGrader:
         if max_wait is not None:
             request['background'] = True
             timeout = _http.TIMEOUT_SECONDS
-        return self._show(self._send_request(request, timeout), test_case_id, max_wait)
+        reply = self._send_request(request, timeout)
+        self._warn_about_python(serialized, reply)
+        return self._show(reply, test_case_id, max_wait)
 
     def check(self, test_case_id, max_wait=0):
         """Print and return the score of the last answer submitted with max_wait, without submitting it again.
@@ -176,7 +205,10 @@ class PennGrader:
     def _print_reply(self, reply):
         body = str(reply.get('body', 'No result was returned.'))
         if reply['statusCode'] != 200:
-            print('There was an error on the backend: ' + body)
+            if reply['statusCode'] == _NO_RESULT:
+                print(body)
+            else:
+                print('Your answer was not scored. {}\nAny earlier score for this question is unchanged.'.format(body))
             return GradeResult('error', body)
         print(body)
         return GradeResult('graded', body, *self._read_score(body))
@@ -213,6 +245,37 @@ class PennGrader:
             raise SystemExit('Your answer was not submitted. Token generation error: {}'.format(reply.get('body')))
         return json.loads(reply['body'])
 
+    def _warn_about_python(self, serialized, reply):
+        """Warn if the grader's Python version can affect this answer. Data and older source code work in any version."""
+        ours, graders = _python_version(), reply.get('python') or _GRADER_PYTHON.get(self._route())
+        if graders is None or graders == ours:
+            return
+        if _objects.has_pickle(serialized) or \
+                not self._reads_source() and self._has_code(serialized):
+            print('Warning: this notebook runs Python {}, and your answer was graded with Python {}. Part of it could '
+                  'not be sent as source code, so it may fail or behave differently.'.format(ours, graders))
+        elif _objects.has_source(serialized) and _minor(ours) > _minor(graders):
+            print('Warning: this notebook runs Python {}, and your answer was graded with Python {}. It may fail if it '
+                  'uses features that are new in Python {}.'.format(ours, graders, ours))
+
+    def _route(self):
+        return self.grader_api_url.rstrip('/').rsplit('/', 1)[-1]
+
+    def _reads_source(self):
+        return self._sends_source or self._route() in _READS_SOURCE
+
+    def _has_code(self, pickled):
+        """Does pickled data hold functions or classes?"""
+        raw = base64.b64decode(pickled)
+        return b'_create_function' in raw or b'_create_type' in raw
+
     def _serialize(self, obj):
-        byte_serialized = dill.dumps(obj, recurse = True)
-        return base64.b64encode(byte_serialized).decode("utf-8")
+        try:
+            if self._reads_source():
+                return _objects.dumps(obj)
+            return base64.b64encode(dill.dumps(obj, recurse=True)).decode('utf-8')
+        except _errors.AnswerProblem as problem:
+            message = str(problem)
+        except Exception as error:
+            message = _errors.cannot_send(obj, obj, '{}: {}'.format(type(error).__name__, error))
+        raise SystemExit('Your answer was not submitted. ' + message)
